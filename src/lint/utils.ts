@@ -182,6 +182,77 @@ function oneOfListMatches(a: OneOfList, b: OneOfList) {
   return a.terminals.every(ae => b.terminals!.find(be => ae.text === be.text));
 }
 
+// Determines which concrete forms of the definition RHS `b` are covered by the (SDO) RHS `a`.
+// Each optional symbol in a RHS is shorthand for two RHSes, one with and one without the symbol;
+// similarly, a `one of` list is shorthand for one RHS per terminal.
+// This returns a key for each of the expanded forms of `b` which `a` covers.
+// Keys are only meaningful relative to other keys for the same `b`.
+export function rhsCoverage(a: RightHandSide | OneOfList, b: RightHandSide | OneOfList): string[] {
+  if (a.kind !== b.kind) {
+    return [];
+  }
+  if (a.kind === SyntaxKind.OneOfList) {
+    if (a.terminals === undefined || (b as OneOfList).terminals === undefined) {
+      throw new Error('OneOfList must have terminals');
+    }
+    const bTerminals = new Set((b as OneOfList).terminals!.map(t => t.text));
+    return a.terminals.map(t => t.text!).filter(t => bTerminals.has(t));
+  }
+  const aForms = expandOptionals(a.head);
+  const bForms = expandOptionals((b as RightHandSide).head);
+  return bForms
+    .filter(bForm => aForms.some(aForm => concreteSpanMatches(aForm.symbols, 0, bForm.symbols, 0)))
+    .map(bForm => bForm.key);
+}
+
+function expandOptionals(
+  span: SymbolSpan | undefined,
+): { symbols: LexicalSymbol[]; key: string }[] {
+  let forms: { symbols: LexicalSymbol[]; key: string }[] = [{ symbols: [], key: '' }];
+  for (; span !== undefined; span = span.next) {
+    const symbol = span.symbol;
+    if (symbol.kind === SyntaxKind.EmptyAssertion) {
+      continue;
+    }
+    if ((symbol as Terminal | Nonterminal).questionToken !== undefined) {
+      forms = forms.flatMap(({ symbols, key }) => [
+        { symbols: [...symbols, symbol], key: key + '1' },
+        { symbols, key: key + '0' },
+      ]);
+    } else {
+      forms = forms.map(({ symbols, key }) => ({ symbols: [...symbols, symbol], key }));
+    }
+  }
+  return forms;
+}
+
+function isAssertion(symbol: LexicalSymbol) {
+  return (
+    symbol.kind === SyntaxKind.NoSymbolHereAssertion ||
+    symbol.kind === SyntaxKind.LookaheadAssertion ||
+    symbol.kind === SyntaxKind.ProseAssertion
+  );
+}
+
+// like symbolSpanMatches, but neither side has optional symbols
+function concreteSpanMatches(
+  a: LexicalSymbol[],
+  i: number,
+  b: LexicalSymbol[],
+  j: number,
+): boolean {
+  if (i === a.length) {
+    return b.slice(j).every(isAssertion);
+  }
+  if (j === b.length) {
+    return false;
+  }
+  if (symbolMatches(a[i], b[j]) && concreteSpanMatches(a, i + 1, b, j + 1)) {
+    return true;
+  }
+  return isAssertion(b[j]) && concreteSpanMatches(a, i, b, j + 1);
+}
+
 // this is only for use with single-file grammars
 export function getLocationInGrammarFile(file: SourceFile, pos: number) {
   const posWithoutWhitespace = skipTrivia(file.text, pos, file.text.length);
