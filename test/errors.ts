@@ -1250,6 +1250,31 @@ ${M}      </pre>
         </emu-clause>
       `);
     });
+
+    it('negative: rhs matching multiple definitions differing only in parameters', async () => {
+      await assertErrorFree(`
+        <emu-grammar type="definition">
+          Foo :
+            \`a\` Bar[+X]
+            \`a\` Bar[~X]
+
+          Bar[X] :
+            [+X] \`b\`
+            [~X] \`c\`
+        </emu-grammar>
+
+        <emu-clause id="sec-example" type="sdo">
+          <h1>Static Semantics: Example</h1>
+          <dl class='header'></dl>
+          <emu-grammar>
+            Foo : \`a\` Bar
+          </emu-grammar>
+          <emu-alg>
+            1. Return *true*.
+          </emu-alg>
+        </emu-clause>
+      `);
+    });
   });
 
   describe('max clause depth', () => {
