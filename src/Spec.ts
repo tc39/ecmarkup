@@ -1888,44 +1888,33 @@ ${copyright}`;
               });
               continue;
             }
-            if (matches.length > 1) {
-              const { line, column } = getLocationInGrammarFile(
-                (grammarEle as AugmentedGrammarEle).grammarSource,
-                rhs.pos
-              );
-              this.warn({
-                type: 'contents',
-                node: grammarEle,
-                nodeRelativeLine: line,
-                nodeRelativeColumn: column,
-                ruleId: 'grammar-shape',
-                message: `found multiple definitions for rhs ${JSON.stringify(rhsEle.textContent)}`,
-              });
-              continue;
+            // An RHS may match multiple RHSes in the definition, e.g. if they differ only in parameters
+            // which the SDO does not specify. In that case the SDO applies to all of them,
+            // just as an SDO which omits parameters applies to every expansion of a parameterized production.
+            for (const { rhsEle: match } of matches) {
+              if (match.id === '') {
+                match.id = 'prod-' + sha(`${name} : ${match.textContent}`);
+              }
+              const mainId = match.id;
+              if (rhsEle.id === '') {
+                rhsEle.id = 'prod-' + sha(`[${sdoName}] ${name} ${rhsEle.textContent}`);
+              }
+              if (!{}.hasOwnProperty.call(sdoMap, mainId)) {
+                sdoMap[mainId] = Object.create(null);
+              }
+              const sdosForThisId = sdoMap[mainId];
+              if (!{}.hasOwnProperty.call(sdosForThisId, sdoName)) {
+                sdosForThisId[sdoName] = { clause, ids: [] };
+              } else if (sdosForThisId[sdoName].clause !== clause) {
+                this.warn({
+                  type: 'node',
+                  node: grammarEle,
+                  ruleId: 'grammar-shape',
+                  message: `SDO ${sdoName} found in multiple clauses`,
+                });
+              }
+              sdosForThisId[sdoName].ids.push(rhsEle.id);
             }
-            const match = matches[0].rhsEle;
-            if (match.id === '') {
-              match.id = 'prod-' + sha(`${name} : ${match.textContent}`);
-            }
-            const mainId = match.id;
-            if (rhsEle.id === '') {
-              rhsEle.id = 'prod-' + sha(`[${sdoName}] ${name} ${rhsEle.textContent}`);
-            }
-            if (!{}.hasOwnProperty.call(sdoMap, mainId)) {
-              sdoMap[mainId] = Object.create(null);
-            }
-            const sdosForThisId = sdoMap[mainId];
-            if (!{}.hasOwnProperty.call(sdosForThisId, sdoName)) {
-              sdosForThisId[sdoName] = { clause, ids: [] };
-            } else if (sdosForThisId[sdoName].clause !== clause) {
-              this.warn({
-                type: 'node',
-                node: grammarEle,
-                ruleId: 'grammar-shape',
-                message: `SDO ${sdoName} found in multiple clauses`,
-              });
-            }
-            sdosForThisId[sdoName].ids.push(rhsEle.id);
           }
         }
       }
