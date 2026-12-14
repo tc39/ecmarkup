@@ -172,7 +172,7 @@ function addProse(items: NonSeq[], token: Token) {
   }
 }
 
-function isWhitespace(x: ProsePart) {
+export function isWhitespace(x: ProsePart) {
   return x.name === 'text' && /^\s*$/.test(x.contents);
 }
 

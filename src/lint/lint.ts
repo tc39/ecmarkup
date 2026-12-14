@@ -6,6 +6,7 @@ import { collectSpellingDiagnostics } from './collect-spelling-diagnostics';
 import { collectAlgorithmDiagnostics } from './collect-algorithm-diagnostics';
 import { collectHeaderDiagnostics } from './collect-header-diagnostics';
 import { collectTagDiagnostics } from './collect-tag-diagnostics';
+import { collectChainProductionDiagnostics } from './collect-chain-production-diagnostics';
 import type { AugmentedGrammarEle } from '../Grammar';
 import type { AlgorithmElementWithTree } from '../Algorithm';
 
@@ -17,6 +18,7 @@ Currently this checks
 - the algorithm linting rules imported above
 - headers of abstract operations have consistent spacing
 - certain common spelling errors
+- SDOs do not redundantly define chain productions
 
 There's more to do:
 https://github.com/tc39/ecmarkup/issues/173
@@ -89,4 +91,7 @@ export async function lint(
       element.originalHtml = pair.source ?? pair.element.innerHTML;
     }
   }
+
+  // This relies on the grammar and algorithm trees stashed above.
+  collectChainProductionDiagnostics(spec, document);
 }
