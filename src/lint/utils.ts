@@ -52,65 +52,82 @@ function productionBodies(body: ProductionBody) {
   }
 }
 
-// these "matches" functions are not symmetric:
-// the first parameter is permitted to omit flags and _opt nodes present on the second, but not conversely
 export function rhsMatches(a: RightHandSide | OneOfList, b: RightHandSide | OneOfList) {
-  if (a.kind !== b.kind) {
-    return false;
-  }
-  switch (a.kind) {
-    case SyntaxKind.RightHandSide: {
-      const aHead = a.head;
-      const bHead = (b as RightHandSide).head;
-      if (aHead === undefined || bHead === undefined) {
-        throw new Error('RHS must have content');
-      }
-      if (aHead.symbol.kind === SyntaxKind.EmptyAssertion) {
-        if (aHead.next !== undefined) {
-          throw new Error('empty assertions should not have other content');
-        }
-        return bHead.symbol.kind === SyntaxKind.EmptyAssertion || canBeEmpty(bHead);
-      }
-      return symbolSpanMatches(aHead, bHead);
+  return getMatchingRhsExpansionKeys(a, b).length > 0;
+}
+
+// Return one opaque key for each expansion of the definition RHS that the
+// reference RHS matches. For example, A C? matches the A and A C expansions
+// of A B? C?. Compare keys only within the same definition RHS. Two pieces
+// of an SDO overlap if they share a key for that RHS.
+export function getMatchingRhsExpansionKeys(
+  reference: RightHandSide | OneOfList,
+  definition: RightHandSide | OneOfList,
+): string[] {
+  if (reference.kind === SyntaxKind.OneOfList && definition.kind === SyntaxKind.OneOfList) {
+    if (reference.terminals === undefined || definition.terminals === undefined) {
+      throw new Error('OneOfList must have terminals');
     }
-    case SyntaxKind.OneOfList:
-      return oneOfListMatches(a, b as OneOfList);
-    default:
-      // @ts-expect-error: Callers might pass other kinds of nodes.
-      throw new Error('unknown rhs type ' + a.constructor.name);
+    const terminals = new Set(definition.terminals.map(t => t.text));
+    const keys = reference.terminals.map(t => t.text!);
+    return keys.every(t => terminals.has(t)) ? keys : [];
   }
-}
-
-function symbolSpanMatches(a: SymbolSpan | undefined, b: SymbolSpan | undefined): boolean {
-  if (a === undefined) {
-    return canBeEmpty(b);
+  if (reference.kind !== SyntaxKind.RightHandSide || definition.kind !== SyntaxKind.RightHandSide) {
+    return [];
   }
-
-  if (a !== undefined && b !== undefined && symbolMatches(a.symbol, b.symbol)) {
-    return symbolSpanMatches(a.next, b.next);
+  if (reference.head === undefined || definition.head === undefined) {
+    throw new Error('RHS must have content');
+  }
+  if (reference.head.symbol.kind === SyntaxKind.EmptyAssertion && reference.head.next) {
+    throw new Error('empty assertions should not have other content');
   }
 
-  // sometimes when there is an optional terminal or nonterminal we give distinct implementations for each case, rather than one implementation which represents both
-  // which means both `a b c` and `a c` must match `a b? c`
-  // TODO reconsider whether ECMA-262 should have these
-  if (b !== undefined && canSkipSymbol(b.symbol)) {
-    return symbolSpanMatches(a, b.next);
+  const referenceForms = expandOptionals(reference.head);
+  const definitionForms = expandOptionals(definition.head);
+
+  // The first expansion includes every symbol written in the reference.
+  // Require that form to match so that A B? cannot match a definition of just A.
+  if (!definitionForms.some(def => expansionMatches(referenceForms[0], def))) {
+    return [];
   }
-
-  return false;
-}
-
-function canBeEmpty(b: SymbolSpan | undefined): boolean {
-  return b === undefined || (canSkipSymbol(b.symbol) && canBeEmpty(b.next));
-}
-
-function canSkipSymbol(a: LexicalSymbol) {
-  return (
-    a.kind === SyntaxKind.NoSymbolHereAssertion ||
-    a.kind === SyntaxKind.LookaheadAssertion ||
-    a.kind === SyntaxKind.ProseAssertion ||
-    (a as Terminal | Nonterminal).questionToken !== undefined
+  return definitionForms.flatMap((def, index) =>
+    referenceForms.some(ref => expansionMatches(ref, def)) ? [String(index)] : [],
   );
+}
+
+// Returns every form obtained by including or omitting each optional symbol.
+// The first form always includes every optional symbol; getMatchingRhsExpansionKeys relies on this.
+function expandOptionals(head: SymbolSpan): LexicalSymbol[][] {
+  let forms: LexicalSymbol[][] = [[]];
+  for (let span: SymbolSpan | undefined = head; span; span = span.next) {
+    const { symbol } = span;
+    if (symbol.kind === SyntaxKind.EmptyAssertion) {
+      continue;
+    }
+    if ('questionToken' in symbol && symbol.questionToken !== undefined) {
+      forms = forms.flatMap(form => [[...form, symbol], form]);
+    } else {
+      forms = forms.map(form => [...form, symbol]);
+    }
+  }
+  return forms;
+}
+
+// A reference may omit assertions in the definition.
+function expansionMatches(reference: LexicalSymbol[], definition: LexicalSymbol[]): boolean {
+  let i = 0;
+  for (const symbol of definition) {
+    if (i < reference.length && symbolMatches(reference[i], symbol)) {
+      ++i;
+    } else if (
+      symbol.kind !== SyntaxKind.NoSymbolHereAssertion &&
+      symbol.kind !== SyntaxKind.LookaheadAssertion &&
+      symbol.kind !== SyntaxKind.ProseAssertion
+    ) {
+      return false;
+    }
+  }
+  return i === reference.length;
 }
 
 function symbolMatches(a: LexicalSymbol, b: LexicalSymbol): boolean {
@@ -172,85 +189,6 @@ function argumentListMatches(a: ArgumentList, b: ArgumentList) {
       return ae.operatorToken.kind === be.operatorToken.kind && ae.name.text === be.name.text;
     })
   );
-}
-
-function oneOfListMatches(a: OneOfList, b: OneOfList) {
-  if (a.terminals === undefined || b.terminals === undefined) {
-    throw new Error('OneOfList must have terminals');
-  }
-  // The terminals in a must be a subset of the terminals in b.
-  return a.terminals.every(ae => b.terminals!.find(be => ae.text === be.text));
-}
-
-// Determines which concrete forms of the definition RHS `b` are covered by the (SDO) RHS `a`.
-// Each optional symbol in a RHS is shorthand for two RHSes, one with and one without the symbol;
-// similarly, a `one of` list is shorthand for one RHS per terminal.
-// This returns a key for each of the expanded forms of `b` which `a` covers.
-// Keys are only meaningful relative to other keys for the same `b`.
-export function rhsCoverage(a: RightHandSide | OneOfList, b: RightHandSide | OneOfList): string[] {
-  if (a.kind !== b.kind) {
-    return [];
-  }
-  if (a.kind === SyntaxKind.OneOfList) {
-    if (a.terminals === undefined || (b as OneOfList).terminals === undefined) {
-      throw new Error('OneOfList must have terminals');
-    }
-    const bTerminals = new Set((b as OneOfList).terminals!.map(t => t.text));
-    return a.terminals.map(t => t.text!).filter(t => bTerminals.has(t));
-  }
-  const aForms = expandOptionals(a.head);
-  const bForms = expandOptionals((b as RightHandSide).head);
-  return bForms
-    .filter(bForm => aForms.some(aForm => concreteSpanMatches(aForm.symbols, 0, bForm.symbols, 0)))
-    .map(bForm => bForm.key);
-}
-
-function expandOptionals(
-  span: SymbolSpan | undefined,
-): { symbols: LexicalSymbol[]; key: string }[] {
-  let forms: { symbols: LexicalSymbol[]; key: string }[] = [{ symbols: [], key: '' }];
-  for (; span !== undefined; span = span.next) {
-    const symbol = span.symbol;
-    if (symbol.kind === SyntaxKind.EmptyAssertion) {
-      continue;
-    }
-    if ((symbol as Terminal | Nonterminal).questionToken !== undefined) {
-      forms = forms.flatMap(({ symbols, key }) => [
-        { symbols: [...symbols, symbol], key: key + '1' },
-        { symbols, key: key + '0' },
-      ]);
-    } else {
-      forms = forms.map(({ symbols, key }) => ({ symbols: [...symbols, symbol], key }));
-    }
-  }
-  return forms;
-}
-
-function isAssertion(symbol: LexicalSymbol) {
-  return (
-    symbol.kind === SyntaxKind.NoSymbolHereAssertion ||
-    symbol.kind === SyntaxKind.LookaheadAssertion ||
-    symbol.kind === SyntaxKind.ProseAssertion
-  );
-}
-
-// like symbolSpanMatches, but neither side has optional symbols
-function concreteSpanMatches(
-  a: LexicalSymbol[],
-  i: number,
-  b: LexicalSymbol[],
-  j: number,
-): boolean {
-  if (i === a.length) {
-    return b.slice(j).every(isAssertion);
-  }
-  if (j === b.length) {
-    return false;
-  }
-  if (symbolMatches(a[i], b[j]) && concreteSpanMatches(a, i + 1, b, j + 1)) {
-    return true;
-  }
-  return isAssertion(b[j]) && concreteSpanMatches(a, i, b, j + 1);
 }
 
 // this is only for use with single-file grammars

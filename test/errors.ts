@@ -1438,6 +1438,95 @@ ${M}      </pre>
         },
       );
     });
+
+    it('duplicate definition: rhs matching multiple definitions only warns once', async () => {
+      await assertError(
+        positioned`
+          <emu-grammar type="definition">
+            Foo :
+              Bar[+X]
+              Bar[~X]
+
+            Bar[X] :
+              [+X] \`b\`
+              [~X] \`c\`
+          </emu-grammar>
+
+          <emu-clause id="sec-example" type="sdo">
+            <h1>Static Semantics: Example</h1>
+            <dl class='header'></dl>
+            <emu-grammar>
+              Foo : Bar
+            </emu-grammar>
+            <emu-alg>
+              1. Return *true*.
+            </emu-alg>
+            <emu-grammar>
+              Foo : ${M}Bar
+            </emu-grammar>
+            <emu-alg>
+              1. Return *false*.
+            </emu-alg>
+          </emu-clause>
+        `,
+        {
+          ruleId: 'grammar-shape',
+          nodeType: 'emu-grammar',
+          message:
+            'rhs "Bar" overlaps with an earlier definition of Example for Foo rhs "Bar[+X]" (on line 16)',
+        },
+      );
+    });
+
+    it('multiple clauses: rhs matching multiple definitions only warns once', async () => {
+      await assertError(
+        multipositioned`
+          <emu-grammar type="definition">
+            Foo :
+              Bar[+X]
+              Bar[~X]
+
+            Bar[X] :
+              [+X] \`b\`
+              [~X] \`c\`
+          </emu-grammar>
+
+          <emu-clause id="sec-example" type="sdo">
+            <h1>Static Semantics: Example</h1>
+            <dl class='header'></dl>
+            <emu-grammar>
+              Foo : Bar
+            </emu-grammar>
+            <emu-alg>
+              1. Return *true*.
+            </emu-alg>
+          </emu-clause>
+
+          ${M}<emu-clause id="sec-example-2" type="sdo">
+            <h1>Static Semantics: Example</h1>
+            <dl class='header'></dl>
+            ${M}<emu-grammar>
+              Foo : Bar
+            </emu-grammar>
+            <emu-alg>
+              1. Return *false*.
+            </emu-alg>
+          </emu-clause>
+        `,
+        [
+          {
+            ruleId: 'duplicate-definition',
+            nodeType: 'emu-clause',
+            message: 'duplicate definition "Example"',
+          },
+          {
+            ruleId: 'grammar-shape',
+            nodeType: 'emu-grammar',
+            message: 'SDO Example found in multiple clauses',
+          },
+        ],
+      );
+    });
   });
 
   describe('max clause depth', () => {
