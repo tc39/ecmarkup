@@ -48,7 +48,11 @@ import { lint } from './lint/lint';
 import { CancellationToken } from 'prex';
 import type { JSDOM } from 'jsdom';
 import { minifyGeneratedFiles } from './minify';
-import { getProductions, rhsMatches, getLocationInGrammarFile } from './lint/utils';
+import {
+  getProductions,
+  getMatchingRhsExpansionKeys,
+  getLocationInGrammarFile,
+} from './lint/utils';
 import type { AugmentedGrammarEle } from './Grammar';
 import { zip } from './utils';
 import { typecheck } from './typechecker';
@@ -1778,15 +1782,21 @@ ${copyright}`;
       mainGrammar.delete(annexEle);
     }
 
-    const mainProductions: Map<string, { rhs: RightHandSide | OneOfList; rhsEle: Element }[]> =
-      new Map();
+    const mainProductions: Map<
+      string,
+      { rhs: RightHandSide | OneOfList; rhsEle: Element; source: SourceFile }[]
+    > = new Map();
 
     for (const grammarEle of mainGrammar) {
       if (!('grammarSource' in grammarEle)) {
         // this should only happen if it failed to parse/emit, which we'll have already warned for
         continue;
       }
-      for (const [name, { rhses }] of this.getProductions(grammarEle as AugmentedGrammarEle)) {
+      const source = (grammarEle as AugmentedGrammarEle).grammarSource;
+      for (const [name, { rhses: rhsesWithoutSource }] of this.getProductions(
+        grammarEle as AugmentedGrammarEle,
+      )) {
+        const rhses = rhsesWithoutSource.map(r => ({ ...r, source }));
         if (mainProductions.has(name)) {
           mainProductions.set(name, mainProductions.get(name)!.concat(rhses));
         } else {
@@ -1837,6 +1847,14 @@ ${copyright}`;
         continue;
       }
       const sdoName = nameMatch[1];
+
+      // definition RHS -> expanded form of that RHS -> where this SDO's definition for that form is
+      // overlaps between different clauses for the same SDO aren't tracked, but those get a "multiple clauses" warning anyway
+      const sdoCoverage: Map<
+        RightHandSide | OneOfList,
+        Map<string, { grammarEle: AugmentedGrammarEle; pos: number }>
+      > = new Map();
+
       for (const grammarEle of sdo.children) {
         if (grammarEle.tagName !== 'EMU-GRAMMAR') {
           continue;
@@ -1872,7 +1890,9 @@ ${copyright}`;
 
           const mainRhses = mainProductions.get(name)!;
           for (const { rhs, rhsEle } of rhses) {
-            const matches = mainRhses.filter(p => rhsMatches(rhs, p.rhs));
+            const matches = mainRhses
+              .map(p => ({ ...p, covered: getMatchingRhsExpansionKeys(rhs, p.rhs) }))
+              .filter(p => p.covered.length > 0);
             if (matches.length === 0) {
               const { line, column } = getLocationInGrammarFile(
                 (grammarEle as AugmentedGrammarEle).grammarSource,
@@ -1888,24 +1908,55 @@ ${copyright}`;
               });
               continue;
             }
+            if (rhsEle.id === '') {
+              rhsEle.id = 'prod-' + sha(`[${sdoName}] ${name} ${rhsEle.textContent}`);
+            }
             // An RHS may match multiple RHSes in the definition, e.g. if they differ only in parameters
             // which the SDO does not specify. In that case the SDO applies to all of them,
             // just as an SDO which omits parameters applies to every expansion of a parameterized production.
-            for (const { rhsEle: match } of matches) {
+            // Each warning is only reported once per SDO RHS, even if it applies to several of the matches.
+            let warnedOverlap = false;
+            let warnedMultipleClauses = false;
+            for (const { rhs: mainRhs, rhsEle: match, source: mainSource, covered } of matches) {
+              if (!sdoCoverage.has(mainRhs)) {
+                sdoCoverage.set(mainRhs, new Map());
+              }
+              const alreadyCovered = sdoCoverage.get(mainRhs)!;
+              const earlier = covered.find(k => alreadyCovered.has(k));
+              if (earlier !== undefined && !warnedOverlap) {
+                warnedOverlap = true;
+                const { grammarEle: earlierEle, pos: earlierPos } = alreadyCovered.get(earlier)!;
+                const { line, column } = getLocationInGrammarFile(
+                  (grammarEle as AugmentedGrammarEle).grammarSource,
+                  rhs.pos
+                );
+                this.warn({
+                  type: 'contents',
+                  node: grammarEle,
+                  nodeRelativeLine: line,
+                  nodeRelativeColumn: column,
+                  ruleId: 'grammar-shape',
+                  message: `rhs ${JSON.stringify(rhs.getText((grammarEle as AugmentedGrammarEle).grammarSource).trim())} overlaps with an earlier definition of ${sdoName} for ${name} rhs ${JSON.stringify(mainRhs.getText(mainSource).trim())} (on ${this.describeGrammarLocation(earlierEle, earlierPos, grammarEle)})`,
+                });
+              }
+              for (const k of covered) {
+                if (!alreadyCovered.has(k)) {
+                  alreadyCovered.set(k, { grammarEle: grammarEle as AugmentedGrammarEle, pos: rhs.pos });
+                }
+              }
+
               if (match.id === '') {
                 match.id = 'prod-' + sha(`${name} : ${match.textContent}`);
               }
               const mainId = match.id;
-              if (rhsEle.id === '') {
-                rhsEle.id = 'prod-' + sha(`[${sdoName}] ${name} ${rhsEle.textContent}`);
-              }
               if (!{}.hasOwnProperty.call(sdoMap, mainId)) {
                 sdoMap[mainId] = Object.create(null);
               }
               const sdosForThisId = sdoMap[mainId];
               if (!{}.hasOwnProperty.call(sdosForThisId, sdoName)) {
                 sdosForThisId[sdoName] = { clause, ids: [] };
-              } else if (sdosForThisId[sdoName].clause !== clause) {
+              } else if (sdosForThisId[sdoName].clause !== clause && !warnedMultipleClauses) {
+                warnedMultipleClauses = true;
                 this.warn({
                   type: 'node',
                   node: grammarEle,
@@ -1922,6 +1973,24 @@ ${copyright}`;
 
     const json = JSON.stringify(sdoMap);
     return `let sdoMap = JSON.parse(\`${json.replace(/[\\`$]/g, '\\$&')}\`);`;
+  }
+
+  // gives a human-readable absolute location for a position within an emu-grammar
+  // the file is only mentioned if it differs from that of `relativeTo`
+  private describeGrammarLocation(
+    grammarEle: AugmentedGrammarEle,
+    pos: number,
+    relativeTo: Element,
+  ) {
+    const { line: relativeLine } = getLocationInGrammarFile(grammarEle.grammarSource, pos);
+    const loc = this.locate(grammarEle);
+    if (!loc) {
+      return 'unknown location';
+    }
+    // this mirrors the computation for `contents` warnings in wrapWarn
+    const line = loc.startTag.endLine + relativeLine - 1;
+    const sameFile = loc.file === this.locate(relativeTo)?.file;
+    return `line ${line}${sameFile ? '' : ` of ${path.relative(process.cwd(), loc.file ?? this.rootPath)}`}`;
   }
 
   private getProductions(grammarEle: AugmentedGrammarEle) {

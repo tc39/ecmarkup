@@ -1275,6 +1275,258 @@ ${M}      </pre>
         </emu-clause>
       `);
     });
+
+    it('negative: separate definitions for each expansion of an optional symbol', async () => {
+      await assertErrorFree(`
+        <emu-grammar type="definition">
+          Foo : \`a\` \`b\`? \`c\`
+        </emu-grammar>
+
+        <emu-clause id="sec-example" type="sdo">
+          <h1>Static Semantics: Example</h1>
+          <dl class='header'></dl>
+          <emu-grammar>
+            Foo : \`a\` \`c\`
+          </emu-grammar>
+          <emu-alg>
+            1. Return *true*.
+          </emu-alg>
+          <emu-grammar>
+            Foo : \`a\` \`b\` \`c\`
+          </emu-grammar>
+          <emu-alg>
+            1. Return *false*.
+          </emu-alg>
+        </emu-clause>
+      `);
+    });
+
+    it('duplicate definition', async () => {
+      await assertError(
+        positioned`
+          <emu-grammar type="definition">
+            Foo : \`a\`
+          </emu-grammar>
+
+          <emu-clause id="sec-example" type="sdo">
+            <h1>Static Semantics: Example</h1>
+            <dl class='header'></dl>
+            <emu-grammar>
+              Foo : \`a\`
+            </emu-grammar>
+            <emu-alg>
+              1. Return *true*.
+            </emu-alg>
+            <emu-grammar>
+              Foo : ${M}\`a\`
+            </emu-grammar>
+            <emu-alg>
+              1. Return *false*.
+            </emu-alg>
+          </emu-clause>
+        `,
+        {
+          ruleId: 'grammar-shape',
+          nodeType: 'emu-grammar',
+          message:
+            'rhs "`a`" overlaps with an earlier definition of Example for Foo rhs "`a`" (on line 10)',
+        },
+      );
+    });
+
+    it('duplicate definition: with and without parameters', async () => {
+      await assertError(
+        positioned`
+          <emu-grammar type="definition">
+            Foo :
+              Bar[+X]
+              Bar[~X]
+
+            Bar[X] :
+              [+X] \`b\`
+              [~X] \`c\`
+          </emu-grammar>
+
+          <emu-clause id="sec-example" type="sdo">
+            <h1>Static Semantics: Example</h1>
+            <dl class='header'></dl>
+            <emu-grammar>
+              Foo : Bar[+X]
+            </emu-grammar>
+            <emu-alg>
+              1. Return *true*.
+            </emu-alg>
+            <emu-grammar>
+              Foo : ${M}Bar
+            </emu-grammar>
+            <emu-alg>
+              1. Return *false*.
+            </emu-alg>
+          </emu-clause>
+        `,
+        {
+          ruleId: 'grammar-shape',
+          nodeType: 'emu-grammar',
+          message:
+            'rhs "Bar" overlaps with an earlier definition of Example for Foo rhs "Bar[+X]" (on line 16)',
+        },
+      );
+    });
+
+    it('duplicate definition: optional symbol', async () => {
+      await assertError(
+        positioned`
+          <emu-grammar type="definition">
+            Foo : \`a\` \`b\`? \`c\`
+          </emu-grammar>
+
+          <emu-clause id="sec-example" type="sdo">
+            <h1>Static Semantics: Example</h1>
+            <dl class='header'></dl>
+            <emu-grammar>
+              Foo : \`a\` \`b\`? \`c\`
+            </emu-grammar>
+            <emu-alg>
+              1. Return *true*.
+            </emu-alg>
+            <emu-grammar>
+              Foo : ${M}\`a\` \`c\`
+            </emu-grammar>
+            <emu-alg>
+              1. Return *false*.
+            </emu-alg>
+          </emu-clause>
+        `,
+        {
+          ruleId: 'grammar-shape',
+          nodeType: 'emu-grammar',
+          message:
+            'rhs "`a` `c`" overlaps with an earlier definition of Example for Foo rhs "`a` `b`? `c`" (on line 10)',
+        },
+      );
+    });
+
+    it('duplicate definition: oneof', async () => {
+      await assertError(
+        positioned`
+          <emu-grammar type="definition">
+            Foo :: one of \`a\` \`b\` \`c\`
+          </emu-grammar>
+
+          <emu-clause id="sec-example" type="sdo">
+            <h1>Static Semantics: Example</h1>
+            <dl class='header'></dl>
+            <emu-grammar>
+              Foo :: one of \`a\` \`b\`
+            </emu-grammar>
+            <emu-alg>
+              1. Return *true*.
+            </emu-alg>
+            <emu-grammar>
+              Foo :: ${M}one of \`b\` \`c\`
+            </emu-grammar>
+            <emu-alg>
+              1. Return *false*.
+            </emu-alg>
+          </emu-clause>
+        `,
+        {
+          ruleId: 'grammar-shape',
+          nodeType: 'emu-grammar',
+          message:
+            'rhs "one of `b` `c`" overlaps with an earlier definition of Example for Foo rhs "one of `a` `b` `c`" (on line 10)',
+        },
+      );
+    });
+
+    it('duplicate definition: rhs matching multiple definitions only warns once', async () => {
+      await assertError(
+        positioned`
+          <emu-grammar type="definition">
+            Foo :
+              Bar[+X]
+              Bar[~X]
+
+            Bar[X] :
+              [+X] \`b\`
+              [~X] \`c\`
+          </emu-grammar>
+
+          <emu-clause id="sec-example" type="sdo">
+            <h1>Static Semantics: Example</h1>
+            <dl class='header'></dl>
+            <emu-grammar>
+              Foo : Bar
+            </emu-grammar>
+            <emu-alg>
+              1. Return *true*.
+            </emu-alg>
+            <emu-grammar>
+              Foo : ${M}Bar
+            </emu-grammar>
+            <emu-alg>
+              1. Return *false*.
+            </emu-alg>
+          </emu-clause>
+        `,
+        {
+          ruleId: 'grammar-shape',
+          nodeType: 'emu-grammar',
+          message:
+            'rhs "Bar" overlaps with an earlier definition of Example for Foo rhs "Bar[+X]" (on line 16)',
+        },
+      );
+    });
+
+    it('multiple clauses: rhs matching multiple definitions only warns once', async () => {
+      await assertError(
+        multipositioned`
+          <emu-grammar type="definition">
+            Foo :
+              Bar[+X]
+              Bar[~X]
+
+            Bar[X] :
+              [+X] \`b\`
+              [~X] \`c\`
+          </emu-grammar>
+
+          <emu-clause id="sec-example" type="sdo">
+            <h1>Static Semantics: Example</h1>
+            <dl class='header'></dl>
+            <emu-grammar>
+              Foo : Bar
+            </emu-grammar>
+            <emu-alg>
+              1. Return *true*.
+            </emu-alg>
+          </emu-clause>
+
+          ${M}<emu-clause id="sec-example-2" type="sdo">
+            <h1>Static Semantics: Example</h1>
+            <dl class='header'></dl>
+            ${M}<emu-grammar>
+              Foo : Bar
+            </emu-grammar>
+            <emu-alg>
+              1. Return *false*.
+            </emu-alg>
+          </emu-clause>
+        `,
+        [
+          {
+            ruleId: 'duplicate-definition',
+            nodeType: 'emu-clause',
+            message: 'duplicate definition "Example"',
+          },
+          {
+            ruleId: 'grammar-shape',
+            nodeType: 'emu-grammar',
+            message: 'SDO Example found in multiple clauses',
+          },
+        ],
+      );
+    });
   });
 
   describe('max clause depth', () => {
