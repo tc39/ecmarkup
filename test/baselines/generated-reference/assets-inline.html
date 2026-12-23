@@ -84,6 +84,254 @@ document.addEventListener('DOMContentLoaded', () => {
 
 'use strict';
 
+// Manually prefix algorithm step list items with hidden counter representations
+// corresponding with their markers so they get selected and copied with content.
+// We read list-style-type to avoid divergence with the style sheet, but
+// for efficiency assume that all lists at the same nesting depth use the same
+// style (except for those associated with replacement steps).
+// We also precompute some initial items for each supported style type.
+// https://w3c.github.io/csswg-drafts/css-counter-styles/
+
+const lowerLetters = Array.from({ length: 26 }, (_, i) =>
+  String.fromCharCode('a'.charCodeAt(0) + i),
+);
+// Implement the lower-alpha 'alphabetic' algorithm,
+// adjusting for indexing from 0 rather than 1.
+// https://w3c.github.io/csswg-drafts/css-counter-styles/#simple-alphabetic
+// https://w3c.github.io/csswg-drafts/css-counter-styles/#alphabetic-system
+const lowerAlphaTextForIndex = i => {
+  let S = '';
+  for (const N = lowerLetters.length; i >= 0; i--) {
+    S = lowerLetters[i % N] + S;
+    i = Math.floor(i / N);
+  }
+  return S;
+};
+
+const weightedLowerRomanSymbols = Object.entries({
+  m: 1000,
+  cm: 900,
+  d: 500,
+  cd: 400,
+  c: 100,
+  xc: 90,
+  l: 50,
+  xl: 40,
+  x: 10,
+  ix: 9,
+  v: 5,
+  iv: 4,
+  i: 1,
+});
+// Implement the lower-roman 'additive' algorithm,
+// adjusting for indexing from 0 rather than 1.
+// https://w3c.github.io/csswg-drafts/css-counter-styles/#simple-numeric
+// https://w3c.github.io/csswg-drafts/css-counter-styles/#additive-system
+const lowerRomanTextForIndex = i => {
+  let value = i + 1;
+  let S = '';
+  for (const [symbol, weight] of weightedLowerRomanSymbols) {
+    if (!value) break;
+    if (weight > value) continue;
+    const reps = Math.floor(value / weight);
+    S += symbol.repeat(reps);
+    value -= weight * reps;
+  }
+  return S;
+};
+
+// Memoize pure index-to-text functions with an exposed cache for fast retrieval.
+const makeCounter = (pureGetTextForIndex, precomputeCount = 30) => {
+  const cache = Array.from({ length: precomputeCount }, (_, i) => pureGetTextForIndex(i));
+  const getTextForIndex = i => {
+    if (i >= cache.length) cache[i] = pureGetTextForIndex(i);
+    return cache[i];
+  };
+  return { getTextForIndex, cache };
+};
+
+const counterByStyle = {
+  __proto__: null,
+  decimal: makeCounter(i => String(i + 1)),
+  'lower-alpha': makeCounter(lowerAlphaTextForIndex),
+  'upper-alpha': makeCounter(i => lowerAlphaTextForIndex(i).toUpperCase()),
+  'lower-roman': makeCounter(lowerRomanTextForIndex),
+  'upper-roman': makeCounter(i => lowerRomanTextForIndex(i).toUpperCase()),
+};
+const fallbackCounter = makeCounter(() => '?');
+const counterByDepth = [];
+
+function addStepNumberText(
+  ol,
+  depth = 0,
+  indent = '',
+  special = [...ol.classList].some(c => c.startsWith('nested-')),
+) {
+  let counter = !special && counterByDepth[depth];
+  if (!counter) {
+    const counterStyle = getComputedStyle(ol)['list-style-type'];
+    counter = counterByStyle[counterStyle];
+    if (!counter) {
+      console.warn('unsupported list-style-type', {
+        ol,
+        counterStyle,
+        id: ol.closest('[id]')?.getAttribute('id'),
+      });
+      counterByStyle[counterStyle] = fallbackCounter;
+      counter = fallbackCounter;
+    }
+    if (!special) {
+      counterByDepth[depth] = counter;
+    }
+  }
+  const { cache, getTextForIndex } = counter;
+  let i = (Number(ol.getAttribute('start')) || 1) - 1;
+  for (const li of ol.children) {
+    const marker = document.createElement('span');
+    const markerText = i < cache.length ? cache[i] : getTextForIndex(i);
+    const extraIndent = ' '.repeat(markerText.length + 2);
+    marker.textContent = `${indent}${markerText}. `;
+    marker.setAttribute('aria-hidden', 'true');
+    marker.setAttribute('class', 'list-marker');
+    const attributesContainer = li.querySelector('.attributes-tag');
+    if (attributesContainer == null) {
+      li.prepend(marker);
+    } else {
+      attributesContainer.insertAdjacentElement('afterend', marker);
+    }
+    for (const sublist of li.querySelectorAll(':scope > ol')) {
+      addStepNumberText(sublist, depth + 1, indent + extraIndent, special);
+    }
+    i++;
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  document.querySelectorAll('emu-alg > ol').forEach(ol => {
+    addStepNumberText(ol);
+  });
+});
+
+// Omit indendation when copying a single algorithm step.
+document.addEventListener('copy', evt => {
+  // Construct a DOM from the selection.
+  const doc = document.implementation.createHTMLDocument('');
+  const domRoot = doc.createElement('div');
+  const html = evt.clipboardData.getData('text/html');
+  if (html) {
+    domRoot.innerHTML = html;
+  } else {
+    const selection = getSelection();
+    const singleRange = selection?.rangeCount === 1 && selection.getRangeAt(0);
+    const container = singleRange?.commonAncestorContainer;
+    if (!container?.querySelector?.('.list-marker')) {
+      return;
+    }
+    domRoot.append(singleRange.cloneContents());
+  }
+
+  // Preserve the indentation if there is no hidden list marker, or if selection
+  // of more than one step is indicated by either multiple such markers or by
+  // visible text before the first one.
+  const listMarkers = domRoot.querySelectorAll('.list-marker');
+  if (listMarkers.length !== 1) {
+    return;
+  }
+  const treeWalker = document.createTreeWalker(domRoot, undefined, {
+    acceptNode(node) {
+      return node.nodeType === Node.TEXT_NODE || node === listMarkers[0]
+        ? NodeFilter.FILTER_ACCEPT
+        : NodeFilter.FILTER_SKIP;
+    },
+  });
+  while (treeWalker.nextNode()) {
+    const node = treeWalker.currentNode;
+    if (node.nodeType === Node.ELEMENT_NODE) break;
+    if (/\S/u.test(node.data)) return;
+  }
+
+  // Strip leading indentation from the plain text representation.
+  evt.clipboardData.setData('text/plain', domRoot.textContent.trimStart());
+  if (!html) {
+    evt.clipboardData.setData('text/html', domRoot.innerHTML);
+  }
+  evt.preventDefault();
+});
+
+'use strict';
+
+// Update superscripts to not suffer misinterpretation when copied and pasted as plain text.
+// For example,
+// * Replace `10<sup>3</sup>` with
+//   `10<span aria-hidden="true">**</span><sup>3</sup>`
+//   so it gets pasted as `10**3` rather than `103`.
+// * Replace `10<sup>-<var>x</var></sup>` with
+//   `10<span aria-hidden="true">**</span><sup>-<var>x</var></sup>`
+//   so it gets pasted as `10**-x` rather than `10-x`.
+// * Replace `2<sup><var>a</var> + 1</sup>` with
+//   `2<span …>**(</span><sup><var>a</var> + 1</sup><span …>)</span>`
+//   so it gets pasted as `2**(a + 1)` rather than `2a + 1`.
+
+function makeExponentPlainTextSafe(sup) {
+  // Change a <sup> only if it appears to be an exponent:
+  // * text-only and contains only mathematical content (not e.g. `1<sup>st</sup>`)
+  // * contains only <var>s and internal links (e.g.
+  //   `2<sup><emu-xref><a href="#ℝ">ℝ</a></emu-xref>(_y_)</sup>`)
+  const isText = [...sup.childNodes].every(node => node.nodeType === 3);
+  const text = sup.textContent;
+  if (isText) {
+    if (!/^[0-9. 𝔽ℝℤ()=*×/÷±+\u2212-]+$/u.test(text)) {
+      return;
+    }
+  } else {
+    if (sup.querySelector('*:not(var, emu-xref, :scope emu-xref a)')) {
+      return;
+    }
+  }
+
+  let prefix = '**';
+  let suffix = '';
+
+  // Add wrapping parentheses unless they are already present
+  // or this is a simple (possibly signed) integer or single-variable exponent.
+  const skipParens =
+    /^[±+\u2212-]?(?:[0-9]+|\p{ID_Start}\p{ID_Continue}*)$/u.test(text) ||
+    // Split on parentheses and remember them; the resulting parts must
+    // start and end empty (i.e., with open/close parentheses)
+    // and increase depth to 1 only at the first parenthesis
+    // to e.g. wrap `(a+1)*(b+1)` but not `((a+1)*(b+1))`.
+    text
+      .trim()
+      .split(/([()])/g)
+      .reduce((depth, s, i, parts) => {
+        if (s === '(') {
+          return depth > 0 || i === 1 ? depth + 1 : NaN;
+        } else if (s === ')') {
+          return depth > 0 ? depth - 1 : NaN;
+        } else if (s === '' || (i > 0 && i < parts.length - 1)) {
+          return depth;
+        }
+        return NaN;
+      }, 0) === 0;
+  if (!skipParens) {
+    prefix += '(';
+    suffix += ')';
+  }
+
+  sup.insertAdjacentHTML('beforebegin', `<span aria-hidden="true">${prefix}</span>`);
+  if (suffix) {
+    sup.insertAdjacentHTML('afterend', `<span aria-hidden="true">${suffix}</span>`);
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  document.querySelectorAll('sup:not(.text)').forEach(sup => {
+    makeExponentPlainTextSafe(sup);
+  });
+});
+
+'use strict';
+
 // Duplicates multipage.js for fault tolerance.
 function parseSpecPath(url) {
   let pathParts = url.pathname.split('/');
@@ -1432,254 +1680,6 @@ window.addEventListener('beforeunload', () => {
   sessionStorage.tocScroll = JSON.stringify(menu.$toc.scrollTop);
 });
 
-'use strict';
-
-// Manually prefix algorithm step list items with hidden counter representations
-// corresponding with their markers so they get selected and copied with content.
-// We read list-style-type to avoid divergence with the style sheet, but
-// for efficiency assume that all lists at the same nesting depth use the same
-// style (except for those associated with replacement steps).
-// We also precompute some initial items for each supported style type.
-// https://w3c.github.io/csswg-drafts/css-counter-styles/
-
-const lowerLetters = Array.from({ length: 26 }, (_, i) =>
-  String.fromCharCode('a'.charCodeAt(0) + i),
-);
-// Implement the lower-alpha 'alphabetic' algorithm,
-// adjusting for indexing from 0 rather than 1.
-// https://w3c.github.io/csswg-drafts/css-counter-styles/#simple-alphabetic
-// https://w3c.github.io/csswg-drafts/css-counter-styles/#alphabetic-system
-const lowerAlphaTextForIndex = i => {
-  let S = '';
-  for (const N = lowerLetters.length; i >= 0; i--) {
-    S = lowerLetters[i % N] + S;
-    i = Math.floor(i / N);
-  }
-  return S;
-};
-
-const weightedLowerRomanSymbols = Object.entries({
-  m: 1000,
-  cm: 900,
-  d: 500,
-  cd: 400,
-  c: 100,
-  xc: 90,
-  l: 50,
-  xl: 40,
-  x: 10,
-  ix: 9,
-  v: 5,
-  iv: 4,
-  i: 1,
-});
-// Implement the lower-roman 'additive' algorithm,
-// adjusting for indexing from 0 rather than 1.
-// https://w3c.github.io/csswg-drafts/css-counter-styles/#simple-numeric
-// https://w3c.github.io/csswg-drafts/css-counter-styles/#additive-system
-const lowerRomanTextForIndex = i => {
-  let value = i + 1;
-  let S = '';
-  for (const [symbol, weight] of weightedLowerRomanSymbols) {
-    if (!value) break;
-    if (weight > value) continue;
-    const reps = Math.floor(value / weight);
-    S += symbol.repeat(reps);
-    value -= weight * reps;
-  }
-  return S;
-};
-
-// Memoize pure index-to-text functions with an exposed cache for fast retrieval.
-const makeCounter = (pureGetTextForIndex, precomputeCount = 30) => {
-  const cache = Array.from({ length: precomputeCount }, (_, i) => pureGetTextForIndex(i));
-  const getTextForIndex = i => {
-    if (i >= cache.length) cache[i] = pureGetTextForIndex(i);
-    return cache[i];
-  };
-  return { getTextForIndex, cache };
-};
-
-const counterByStyle = {
-  __proto__: null,
-  decimal: makeCounter(i => String(i + 1)),
-  'lower-alpha': makeCounter(lowerAlphaTextForIndex),
-  'upper-alpha': makeCounter(i => lowerAlphaTextForIndex(i).toUpperCase()),
-  'lower-roman': makeCounter(lowerRomanTextForIndex),
-  'upper-roman': makeCounter(i => lowerRomanTextForIndex(i).toUpperCase()),
-};
-const fallbackCounter = makeCounter(() => '?');
-const counterByDepth = [];
-
-function addStepNumberText(
-  ol,
-  depth = 0,
-  indent = '',
-  special = [...ol.classList].some(c => c.startsWith('nested-')),
-) {
-  let counter = !special && counterByDepth[depth];
-  if (!counter) {
-    const counterStyle = getComputedStyle(ol)['list-style-type'];
-    counter = counterByStyle[counterStyle];
-    if (!counter) {
-      console.warn('unsupported list-style-type', {
-        ol,
-        counterStyle,
-        id: ol.closest('[id]')?.getAttribute('id'),
-      });
-      counterByStyle[counterStyle] = fallbackCounter;
-      counter = fallbackCounter;
-    }
-    if (!special) {
-      counterByDepth[depth] = counter;
-    }
-  }
-  const { cache, getTextForIndex } = counter;
-  let i = (Number(ol.getAttribute('start')) || 1) - 1;
-  for (const li of ol.children) {
-    const marker = document.createElement('span');
-    const markerText = i < cache.length ? cache[i] : getTextForIndex(i);
-    const extraIndent = ' '.repeat(markerText.length + 2);
-    marker.textContent = `${indent}${markerText}. `;
-    marker.setAttribute('aria-hidden', 'true');
-    marker.setAttribute('class', 'list-marker');
-    const attributesContainer = li.querySelector('.attributes-tag');
-    if (attributesContainer == null) {
-      li.prepend(marker);
-    } else {
-      attributesContainer.insertAdjacentElement('afterend', marker);
-    }
-    for (const sublist of li.querySelectorAll(':scope > ol')) {
-      addStepNumberText(sublist, depth + 1, indent + extraIndent, special);
-    }
-    i++;
-  }
-}
-
-document.addEventListener('DOMContentLoaded', () => {
-  document.querySelectorAll('emu-alg > ol').forEach(ol => {
-    addStepNumberText(ol);
-  });
-});
-
-// Omit indendation when copying a single algorithm step.
-document.addEventListener('copy', evt => {
-  // Construct a DOM from the selection.
-  const doc = document.implementation.createHTMLDocument('');
-  const domRoot = doc.createElement('div');
-  const html = evt.clipboardData.getData('text/html');
-  if (html) {
-    domRoot.innerHTML = html;
-  } else {
-    const selection = getSelection();
-    const singleRange = selection?.rangeCount === 1 && selection.getRangeAt(0);
-    const container = singleRange?.commonAncestorContainer;
-    if (!container?.querySelector?.('.list-marker')) {
-      return;
-    }
-    domRoot.append(singleRange.cloneContents());
-  }
-
-  // Preserve the indentation if there is no hidden list marker, or if selection
-  // of more than one step is indicated by either multiple such markers or by
-  // visible text before the first one.
-  const listMarkers = domRoot.querySelectorAll('.list-marker');
-  if (listMarkers.length !== 1) {
-    return;
-  }
-  const treeWalker = document.createTreeWalker(domRoot, undefined, {
-    acceptNode(node) {
-      return node.nodeType === Node.TEXT_NODE || node === listMarkers[0]
-        ? NodeFilter.FILTER_ACCEPT
-        : NodeFilter.FILTER_SKIP;
-    },
-  });
-  while (treeWalker.nextNode()) {
-    const node = treeWalker.currentNode;
-    if (node.nodeType === Node.ELEMENT_NODE) break;
-    if (/\S/u.test(node.data)) return;
-  }
-
-  // Strip leading indentation from the plain text representation.
-  evt.clipboardData.setData('text/plain', domRoot.textContent.trimStart());
-  if (!html) {
-    evt.clipboardData.setData('text/html', domRoot.innerHTML);
-  }
-  evt.preventDefault();
-});
-
-'use strict';
-
-// Update superscripts to not suffer misinterpretation when copied and pasted as plain text.
-// For example,
-// * Replace `10<sup>3</sup>` with
-//   `10<span aria-hidden="true">**</span><sup>3</sup>`
-//   so it gets pasted as `10**3` rather than `103`.
-// * Replace `10<sup>-<var>x</var></sup>` with
-//   `10<span aria-hidden="true">**</span><sup>-<var>x</var></sup>`
-//   so it gets pasted as `10**-x` rather than `10-x`.
-// * Replace `2<sup><var>a</var> + 1</sup>` with
-//   `2<span …>**(</span><sup><var>a</var> + 1</sup><span …>)</span>`
-//   so it gets pasted as `2**(a + 1)` rather than `2a + 1`.
-
-function makeExponentPlainTextSafe(sup) {
-  // Change a <sup> only if it appears to be an exponent:
-  // * text-only and contains only mathematical content (not e.g. `1<sup>st</sup>`)
-  // * contains only <var>s and internal links (e.g.
-  //   `2<sup><emu-xref><a href="#ℝ">ℝ</a></emu-xref>(_y_)</sup>`)
-  const isText = [...sup.childNodes].every(node => node.nodeType === 3);
-  const text = sup.textContent;
-  if (isText) {
-    if (!/^[0-9. 𝔽ℝℤ()=*×/÷±+\u2212-]+$/u.test(text)) {
-      return;
-    }
-  } else {
-    if (sup.querySelector('*:not(var, emu-xref, :scope emu-xref a)')) {
-      return;
-    }
-  }
-
-  let prefix = '**';
-  let suffix = '';
-
-  // Add wrapping parentheses unless they are already present
-  // or this is a simple (possibly signed) integer or single-variable exponent.
-  const skipParens =
-    /^[±+\u2212-]?(?:[0-9]+|\p{ID_Start}\p{ID_Continue}*)$/u.test(text) ||
-    // Split on parentheses and remember them; the resulting parts must
-    // start and end empty (i.e., with open/close parentheses)
-    // and increase depth to 1 only at the first parenthesis
-    // to e.g. wrap `(a+1)*(b+1)` but not `((a+1)*(b+1))`.
-    text
-      .trim()
-      .split(/([()])/g)
-      .reduce((depth, s, i, parts) => {
-        if (s === '(') {
-          return depth > 0 || i === 1 ? depth + 1 : NaN;
-        } else if (s === ')') {
-          return depth > 0 ? depth - 1 : NaN;
-        } else if (s === '' || (i > 0 && i < parts.length - 1)) {
-          return depth;
-        }
-        return NaN;
-      }, 0) === 0;
-  if (!skipParens) {
-    prefix += '(';
-    suffix += ')';
-  }
-
-  sup.insertAdjacentHTML('beforebegin', `<span aria-hidden="true">${prefix}</span>`);
-  if (suffix) {
-    sup.insertAdjacentHTML('afterend', `<span aria-hidden="true">${suffix}</span>`);
-  }
-}
-
-document.addEventListener('DOMContentLoaded', () => {
-  document.querySelectorAll('sup:not(.text)').forEach(sup => {
-    makeExponentPlainTextSafe(sup);
-  });
-});
-
 let sdoMap = JSON.parse(`{}`);
 let biblio = JSON.parse(`{"refsByClause":{},"entries":[{"type":"clause","id":"sec-intro","titleHTML":"Intro","number":""},{"type":"clause","id":"sec-copyright-and-software-license","title":"Copyright & Software License","titleHTML":"Copyright &amp; Software License","number":"A"}]}`);</script><style>:root {
   --foreground-color: #111;
@@ -2090,12 +2090,18 @@ var {
   cursor: pointer;
   padding: 0 4px;
   margin: 0 -4px;
+}
+
+/* Blending every variable creates thousands of stacking contexts on large specs.
+   Only highlighted variables need to blend with the text under their padding. */
+var.referenced {
+  color: inherit;
   mix-blend-mode: multiply;
 }
 
 @supports (color-scheme: dark) {
   @media only screen and (prefers-color-scheme: dark) {
-    var {
+    var.referenced {
       mix-blend-mode: normal;
     }
   }
@@ -2108,10 +2114,6 @@ var.field {
 /* suppress line break opportunities between `.` and `[[FieldName]]` */
 var.field::before {
   content: '\2060';
-}
-
-var.referenced {
-  color: inherit;
 }
 
 var.referenced0 {
