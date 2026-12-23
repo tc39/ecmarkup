@@ -1193,7 +1193,7 @@ ${await utils.readFile(path.join(__dirname, '../js/multipage.js'))}
       ),
     );
 
-    const [cssContents, printCssContents] = (
+    const [elementsCss, printCssContents] = (
       await Promise.all(
         ['../css/elements.css', '../css/print.css'].map(f =>
           utils.readFile(path.join(__dirname, f)),
@@ -1228,6 +1228,26 @@ ${await utils.readFile(path.join(__dirname, '../js/multipage.js'))}
           return `${indent}content: url(${urlRef});`;
         }),
     );
+
+    // A cross-origin @import blocks first paint and delays font discovery,
+    // which can force a second layout of a large spec when its fonts arrive.
+    let cssContents = elementsCss;
+    if (this.doc.querySelector('.hljs')) {
+      const highlightDir = path.dirname(require.resolve('highlight.js/package.json'));
+      const [license, light, dark] = await Promise.all([
+        utils.readFile(path.join(highlightDir, 'LICENSE')),
+        utils.readFile(path.join(highlightDir, 'styles/base16/solarized-light.css')),
+        utils.readFile(path.join(highlightDir, 'styles/a11y-dark.css')),
+      ]);
+      cssContents += `
+/*! highlight.js
+${license}*/
+${light}
+@media (prefers-color-scheme: dark) {
+${dark}
+}
+`;
+    }
 
     if (this.assets.type === 'external') {
       const outDir = this.opts.outfile
@@ -1314,16 +1334,6 @@ ${await utils.readFile(path.join(__dirname, '../js/multipage.js'))}
     }
     `;
     this.doc.head.appendChild(currentYearStyle);
-    const solarizedStyle = this.doc.createElement('style');
-    solarizedStyle.textContent = `
-      @import url("https://cdnjs.cloudflare.com/ajax/libs/highlight.js/${
-        (hljs as unknown as { versionString: string }).versionString
-      }/styles/base16/solarized-light.min.css");
-      @import url("https://cdnjs.cloudflare.com/ajax/libs/highlight.js/${
-        (hljs as unknown as { versionString: string }).versionString
-      }/styles/a11y-dark.min.css") (prefers-color-scheme: dark);
-    `;
-    this.doc.head.appendChild(solarizedStyle);
   }
 
   private addStyle(head: HTMLHeadElement, href: string, media?: 'all' | 'print' | 'screen') {
@@ -2383,7 +2393,9 @@ async function walk(walker: TreeWalker, context: Context) {
   context.tagStack.pop();
 }
 
-const jsDependencies = ['sdoMap.js', 'menu.js', 'listNumbers.js', 'superscripts.js'];
+// DOMContentLoaded listeners run in registration order. Insert copyable step
+// numbers and exponents before the menu measures clause positions for the TOC.
+const jsDependencies = ['sdoMap.js', 'listNumbers.js', 'superscripts.js', 'menu.js'];
 async function concatJs(...extras: string[]) {
   let dependencies = await Promise.all(
     jsDependencies.map(dependency => utils.readFile(path.join(__dirname, '../js/' + dependency))),

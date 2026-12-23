@@ -407,12 +407,18 @@ var {
   cursor: pointer;
   padding: 0 4px;
   margin: 0 -4px;
+}
+
+/* Blending every variable creates thousands of stacking contexts on large specs.
+   Only highlighted variables need to blend with the text under their padding. */
+var.referenced {
+  color: inherit;
   mix-blend-mode: multiply;
 }
 
 @supports (color-scheme: dark) {
   @media only screen and (prefers-color-scheme: dark) {
-    var {
+    var.referenced {
       mix-blend-mode: normal;
     }
   }
@@ -425,10 +431,6 @@ var.field {
 /* suppress line break opportunities between `.` and `[[FieldName]]` */
 var.field::before {
   content: '\2060';
-}
-
-var.referenced {
-  color: inherit;
 }
 
 var.referenced0 {
