@@ -1,4 +1,5 @@
 import assert from 'assert';
+import path from 'path';
 import { describe, it } from 'node:test';
 
 import { build } from '../lib/ecmarkup.js';
@@ -26,6 +27,23 @@ describe('ecmarkup#build', () => {
     const result = (spec as unknown as { toHTML(): string }).toHTML();
     assert.equal(typeof result, 'string');
     assert(result.includes(`<div id="spec-container">`));
+  });
+
+  it('bundles both syntax highlighting themes without a render-blocking CDN import', async () => {
+    const spec = await build(
+      'root.html',
+      async () => '<pre><code class="lang-js">let x;</code></pre>',
+      {
+        assets: 'external',
+        copyright: false,
+        toc: false,
+      },
+    );
+    const css = spec.generatedFiles.get(path.join('assets', 'css', 'ecmarkup.css')) as string;
+    assert.match(css, /Theme: Solarized Light/);
+    assert.match(css, /@media \(prefers-color-scheme:\s*dark\)\{\s*\/\*!\s*Theme: a11y-dark/);
+    assert(!css.includes('@import'));
+    assert(!spec.generatedFiles.get(null)!.toString().includes('cdnjs.cloudflare.com'));
   });
 
   describe('minify option', () => {
